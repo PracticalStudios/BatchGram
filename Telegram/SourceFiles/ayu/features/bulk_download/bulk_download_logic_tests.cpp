@@ -318,6 +318,115 @@ void TestPostSelectionUntickedStaysOut() {
 	CHECK(selection.contains(4));
 }
 
+void TestRangeFrom() {
+	const auto newer = RangeFrom(50, RangeSide::Newer);
+	CHECK(newer.from == 50 && newer.till == kAllIds.till);
+	CHECK(RangeContains(newer, 50) && !RangeContains(newer, 49));
+	const auto older = RangeFrom(50, RangeSide::Older);
+	CHECK(older.from == 1 && older.till == 50);
+	CHECK(RangeContains(older, 50) && !RangeContains(older, 51));
+}
+
+void TestRangeStartOffset() {
+	CHECK(RangeStartOffset(RangeFrom(50, RangeSide::Older)) == 51);
+	CHECK(RangeStartOffset(RangeFrom(50, RangeSide::Newer)) == 0);
+	CHECK(RangeStartOffset(kAllIds) == 0);
+}
+
+void TestEstimateRangeTotalFromIdSpan() {
+	CHECK(EstimateRangeTotal(50, 1000, 900, 500) == 250);
+	CHECK(EstimateRangeTotal(50, 1000, 400, 500) == 50);
+	CHECK(EstimateRangeTotal(1, 1000, 1000, 500) == 1);
+}
+
+void TestPostSelectionDeselectRange() {
+	auto selection = PostSelection();
+	for (const auto id : { 10, 20, 30, 40 }) {
+		selection.toggle({ .msgId = id });
+	}
+	selection.deselectRange(RangeFrom(30, RangeSide::Newer), 0);
+	CHECK(selection.count() == 2);
+	CHECK(selection.contains(20) && !selection.contains(30));
+	CHECK(!selection.addFound({ .msgId = 30 }));
+	CHECK(!selection.addFound({ .msgId = 35 }));
+	CHECK(selection.addFound({ .msgId = 25 }));
+}
+
+void TestPostSelectionDeselectRangeAlbum() {
+	auto selection = PostSelection();
+	selection.toggle({ .msgId = 29, .groupId = 7 });
+	selection.toggle({ .msgId = 30, .groupId = 7 });
+	selection.toggle({ .msgId = 31 });
+	selection.deselectRange(RangeFrom(30, RangeSide::Newer), 7);
+	CHECK(selection.count() == 0);
+	CHECK(!selection.addFound({ .msgId = 28, .groupId = 7 }));
+	CHECK(selection.addFound({ .msgId = 27 }));
+}
+
+void TestPostSelectionLift() {
+	auto selection = PostSelection();
+	selection.toggle({ .msgId = 30, .groupId = 7 });
+	selection.deselectRange(RangeFrom(30, RangeSide::Newer), 7);
+	selection.lift(RangeFrom(40, RangeSide::Older));
+	CHECK(selection.addFound({ .msgId = 35 }));
+	CHECK(!selection.addFound({ .msgId = 45 }));
+	CHECK(selection.addFound({ .msgId = 29, .groupId = 7 }));
+}
+
+void TestPostSelectionLiftNewerFromOlder() {
+	auto selection = PostSelection();
+	selection.deselectRange(RangeFrom(30, RangeSide::Older), 0);
+	selection.lift(RangeFrom(20, RangeSide::Newer));
+	CHECK(selection.addFound({ .msgId = 20 }));
+	CHECK(selection.addFound({ .msgId = 25 }));
+	CHECK(!selection.addFound({ .msgId = 19 }));
+}
+
+void TestPostSelectionLiftWholeRange() {
+	auto selection = PostSelection();
+	selection.deselectRange(RangeFrom(30, RangeSide::Newer), 0);
+	selection.deselectRange(RangeFrom(10, RangeSide::Older), 0);
+	selection.lift(kAllIds);
+	CHECK(selection.addFound({ .msgId = 5 }));
+	CHECK(selection.addFound({ .msgId = 35 }));
+}
+
+void TestPostSelectionLiftForgetsUntickedInRange() {
+	auto selection = PostSelection();
+	selection.toggle({ .msgId = 5 });
+	selection.toggle({ .msgId = 5 });
+	selection.toggle({ .msgId = 15 });
+	selection.toggle({ .msgId = 15 });
+	selection.lift(RangeFrom(10, RangeSide::Older));
+	CHECK(selection.addFound({ .msgId = 5 }));
+	CHECK(!selection.addFound({ .msgId = 15 }));
+}
+
+void TestPostSelectionHandTickInsideExcluded() {
+	auto selection = PostSelection();
+	selection.deselectRange(RangeFrom(30, RangeSide::Newer), 0);
+	CHECK(selection.toggle({ .msgId = 35 }));
+	CHECK(selection.contains(35));
+	CHECK(!selection.addFound({ .msgId = 36 }));
+}
+
+void TestPostSelectionForgetUntickedLiftsRanges() {
+	auto selection = PostSelection();
+	selection.deselectRange(RangeFrom(30, RangeSide::Newer), 7);
+	selection.forgetUnticked();
+	CHECK(selection.addFound({ .msgId = 35 }));
+	CHECK(selection.addFound({ .msgId = 20, .groupId = 7 }));
+}
+
+void TestPostSelectionCopyKeepsRules() {
+	auto selection = PostSelection();
+	selection.deselectRange(RangeFrom(30, RangeSide::Older), 7);
+	auto copy = selection;
+	CHECK(!copy.addFound({ .msgId = 10 }));
+	CHECK(!copy.addFound({ .msgId = 35, .groupId = 7 }));
+	CHECK(copy.addFound({ .msgId = 40 }));
+}
+
 void TestSearchPagingDone() {
 	CHECK(SearchPagingDone(0, 0, 0));
 	CHECK(SearchPagingDone(0, 50, 200));
@@ -353,6 +462,18 @@ int main() {
 	TestProgressRatio();
 	TestPostSelectionToggle();
 	TestPostSelectionUntickedStaysOut();
+	TestRangeFrom();
+	TestRangeStartOffset();
+	TestEstimateRangeTotalFromIdSpan();
+	TestPostSelectionDeselectRange();
+	TestPostSelectionDeselectRangeAlbum();
+	TestPostSelectionLift();
+	TestPostSelectionLiftNewerFromOlder();
+	TestPostSelectionLiftWholeRange();
+	TestPostSelectionLiftForgetsUntickedInRange();
+	TestPostSelectionHandTickInsideExcluded();
+	TestPostSelectionForgetUntickedLiftsRanges();
+	TestPostSelectionCopyKeepsRules();
 	TestSearchPagingDone();
 
 	if (gFailed) {

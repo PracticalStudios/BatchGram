@@ -7,6 +7,7 @@
 #include "ayu/features/bulk_download/bulk_download_logic.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 #include <utility>
@@ -56,6 +57,35 @@ std::vector<std::vector<int64>> ChunkIds(
 	return result;
 }
 
+IdRange RangeFrom(int64 anchorId, RangeSide side) {
+	return (side == RangeSide::Newer)
+		? IdRange{ anchorId, kAllIds.till }
+		: IdRange{ kAllIds.from, anchorId };
+}
+
+bool RangeContains(IdRange range, int64 id) {
+	return (range.from <= id) && (id <= range.till);
+}
+
+int64 RangeStartOffset(IdRange range) {
+	return (range.till == kAllIds.till) ? 0 : (range.till + 1);
+}
+
+int EstimateRangeTotal(
+		int scanned,
+		int64 newestId,
+		int64 reachedId,
+		int64 fromId) {
+	if (reachedId <= fromId || newestId <= reachedId) {
+		return scanned;
+	}
+	const auto covered = float64(newestId - reachedId);
+	const auto whole = float64(newestId - fromId);
+	const auto limit = float64(std::numeric_limits<int>::max());
+	const auto estimate = std::ceil(scanned * whole / covered);
+	return std::max(scanned, int(std::min(estimate, limit)));
+}
+
 bool PostSelection::contains(int64 msgId) const {
 	return _selected.contains(msgId);
 }
@@ -84,12 +114,51 @@ bool PostSelection::toggle(MatchedPost post) {
 }
 
 bool PostSelection::addFound(MatchedPost post) {
+	const auto excluded = [&](IdRange range) {
+		return RangeContains(range, post.msgId);
+	};
 	return !_unticked.contains(post.msgId)
+		&& !(post.groupId && _excludedGroups.contains(post.groupId))
+		&& !std::any_of(_excluded.begin(), _excluded.end(), excluded)
 		&& _selected.emplace(post.msgId, post.groupId).second;
+}
+
+void PostSelection::deselectRange(IdRange range, uint64 groupId) {
+	std::erase_if(_selected, [&](const auto &entry) {
+		return RangeContains(range, entry.first)
+			|| (groupId && entry.second == groupId);
+	});
+	_excluded.push_back(range);
+	if (groupId) {
+		_excludedGroups.insert(groupId);
+	}
+}
+
+void PostSelection::lift(IdRange range) {
+	auto left = std::vector<IdRange>();
+	for (const auto &entry : _excluded) {
+		if (entry.till < range.from || entry.from > range.till) {
+			left.push_back(entry);
+			continue;
+		}
+		if (entry.from < range.from) {
+			left.push_back({ entry.from, range.from - 1 });
+		}
+		if (entry.till > range.till) {
+			left.push_back({ range.till + 1, entry.till });
+		}
+	}
+	_excluded = std::move(left);
+	_unticked.erase(
+		_unticked.lower_bound(range.from),
+		_unticked.upper_bound(range.till));
+	_excludedGroups.clear();
 }
 
 void PostSelection::forgetUnticked() {
 	_unticked.clear();
+	_excluded.clear();
+	_excludedGroups.clear();
 }
 
 bool TrackInDownloads(const Candidate &candidate) {

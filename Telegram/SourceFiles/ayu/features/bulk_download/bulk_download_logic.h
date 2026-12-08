@@ -15,6 +15,7 @@
 #include <QString>
 
 #include <functional>
+#include <limits>
 #include <map>
 #include <set>
 #include <vector>
@@ -29,6 +30,27 @@ struct IdRange {
 	int64 from = 0; // Inclusive.
 	int64 till = 0; // Inclusive.
 };
+
+inline constexpr auto kAllIds = IdRange{
+	1,
+	std::numeric_limits<int64>::max(),
+};
+
+enum class RangeSide {
+	Newer,
+	Older,
+};
+
+// Newer: [anchorId, max]. Older: [1, anchorId]. Both include the anchor.
+[[nodiscard]] IdRange RangeFrom(int64 anchorId, RangeSide side);
+[[nodiscard]] bool RangeContains(IdRange range, int64 id);
+// offset_id is exclusive: till + 1, or 0 (from the top) with no upper bound.
+[[nodiscard]] int64 RangeStartOffset(IdRange range);
+[[nodiscard]] int EstimateRangeTotal(
+	int scanned,
+	int64 newestId,
+	int64 reachedId,
+	int64 fromId);
 
 // Album items have adjacent ids and there are at most kMaxAlbumSize of
 // them, so the whole album lies within [max - 9, min + 9] of any known
@@ -53,8 +75,8 @@ struct MatchedPost {
 	uint64 groupId = 0; // 0 when the post is a single message.
 };
 
-// Posts picked in the search results. A post unticked by hand stays out
-// when "Select all" finds it later, until forgetUnticked() is called.
+// Posts picked in the search results. A post unticked by hand or in a
+// deselected range stays out of addFound(), until lifted or forgotten.
 class PostSelection final {
 public:
 	[[nodiscard]] bool contains(int64 msgId) const;
@@ -65,11 +87,15 @@ public:
 	bool toggle(MatchedPost post);
 	// Returns whether the post was not selected and is selected now.
 	bool addFound(MatchedPost post);
+	void deselectRange(IdRange range, uint64 groupId);
+	void lift(IdRange range);
 	void forgetUnticked();
 
 private:
 	std::map<int64, uint64> _selected;
 	std::set<int64> _unticked;
+	std::vector<IdRange> _excluded;
+	std::set<uint64> _excludedGroups;
 
 };
 
