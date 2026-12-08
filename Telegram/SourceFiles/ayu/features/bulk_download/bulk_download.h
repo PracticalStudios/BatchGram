@@ -56,13 +56,17 @@ public:
 		Fn<void(bool failed)> done;
 	};
 
-	SearchPager(not_null<ChannelData*> channel, QString query);
+	SearchPager(
+		not_null<ChannelData*> channel,
+		QString query,
+		IdRange range = kAllIds);
 
 	// The handlers may be replaced while a page is loading.
 	void start(Handlers handlers);
 	void setHandlers(Handlers handlers);
 
 	[[nodiscard]] bool loading() const;
+	[[nodiscard]] bool bounded() const;
 	[[nodiscard]] SearchProgress progress() const;
 
 private:
@@ -71,10 +75,14 @@ private:
 
 	const not_null<ChannelData*> _channel;
 	const QString _query;
+	const IdRange _range;
 	MTP::Sender _api;
 	Handlers _handlers;
 	MsgId _offsetId = 0;
 	SearchProgress _progress;
+	int _scanned = 0;
+	int _total = 0;
+	int64 _newestId = 0;
 	bool _loading = false;
 
 };
@@ -86,7 +94,8 @@ private:
 class DownloadBatch final : public base::has_weak_ptr {
 public:
 	struct State {
-		int added = 0; // Videos sent to the Downloads.
+		int posts = 0; // Posts added so far.
+		int postsTotal = 0;
 		float64 progress = 0.;
 
 		friend inline bool operator==(const State &, const State &)
@@ -157,15 +166,17 @@ private:
 
 };
 
+// The first running batch of the account, or nullptr.
+[[nodiscard]] rpl::producer<DownloadBatch*> RunningBatchValue(
+	not_null<Main::Session*> session);
+
 // Posts picked in the in-chat search results of a channel. "Select all"
 // pages through messages.search for the same query in the background.
 class SearchSelection final : public base::has_weak_ptr {
 public:
 	struct State {
 		int count = 0;
-		bool loading = false; // "Select all" is paging.
-		bool adding = false; // A batch adds the selected posts.
-		int added = 0;
+		bool loading = false; // "Select all" or a range is paging.
 		float64 progress = 0.;
 
 		friend inline bool operator==(const State &, const State &)
@@ -179,14 +190,18 @@ public:
 		Fn<void()> repaint);
 	~SearchSelection();
 
-	// Returns false for messages of other chats and while adding: those
-	// rows are never selected. While closing, nothing changes.
+	// Returns false for messages of other chats: those rows are never
+	// selected. While closing, nothing changes.
 	bool toggle(not_null<const HistoryItem*> item);
 	void selectAll();
-	// Hands the posts (and a running "Select all") to a new batch.
+	// One search pages at a time, so a range is not selected meanwhile.
+	[[nodiscard]] bool canSelectRange() const;
+	[[nodiscard]] bool canDeselectRange() const;
+	void selectRange(not_null<const HistoryItem*> anchor, RangeSide side);
+	void deselectRange(not_null<const HistoryItem*> anchor, RangeSide side);
+	// Hands the posts (and a running "Select all") to a new batch and closes.
 	void startDownload(bool includePhotos, const QString &folder);
-	// The owner destroys it after closeRequests(), a running batch is
-	// cancelled.
+	// The owner destroys it after closeRequests().
 	void close();
 
 	// The number of selected posts, unless "Select all" may add more.
@@ -217,10 +232,6 @@ private:
 	std::vector<MatchedPost> _found;
 	bool _foundAll = false;
 	bool _closing = false;
-
-	base::weak_ptr<DownloadBatch> _batch;
-	DownloadBatch::State _batchState;
-	bool _adding = false;
 
 	rpl::variable<State> _state;
 	rpl::event_stream<> _closeRequests;

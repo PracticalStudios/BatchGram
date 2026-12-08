@@ -220,6 +220,7 @@ private:
 		bool slideLeft,
 		crl::time duration);
 	void setupDownloadBar();
+	void ayuSetupBatchBar();
 	void setupShortcuts();
 	void setupStories();
 	void setupSwipeBack();
@@ -331,6 +332,7 @@ private:
 	const int _narrowWidth = 0;
 
 	std::unique_ptr<Ui::AbstractButton> _frozenAccountBar;
+	std::unique_ptr<Ui::RpWidget> _ayuBatchBar;
 
 	object_ptr<Ui::RpWidget> _searchControls;
 	object_ptr<HistoryView::TopBarWidget> _subsectionTopBar = { nullptr };

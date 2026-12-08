@@ -73,6 +73,7 @@ struct AccountData {
 	std::map<QString, NameReservation> reservations; // By folder.
 	std::unique_ptr<PhotoSaver> photos;
 	std::vector<std::unique_ptr<DownloadBatch>> batches;
+	rpl::variable<DownloadBatch*> running = nullptr;
 };
 
 [[nodiscard]] auto Accounts()
@@ -123,6 +124,7 @@ void DestroyBatch(
 	{
 		auto taken = std::move(*j);
 		batches.erase(j);
+		i->second.running = batches.empty() ? nullptr : batches.front().get();
 	}
 	// Names of a folder no batch writes to are free to reuse again.
 	const auto used = ranges::any_of(batches, [&](const auto &owned) {
@@ -164,6 +166,13 @@ void DestroyBatch(
 [[nodiscard]] PhotoData *PhotoOf(not_null<HistoryItem*> item) {
 	const auto media = item->media();
 	return media ? media->photo() : nullptr;
+}
+
+[[nodiscard]] bool Selectable(
+		not_null<HistoryItem*> item,
+		not_null<ChannelData*> channel) {
+	return (item->history()->peer == channel)
+		&& (item->groupId() || VideoOf(item) || PhotoOf(item));
 }
 
 // Unsavable videos (forbidsFileSave) are skipped silently.
@@ -337,6 +346,11 @@ QString DefaultDownloadFolder(not_null<Main::Session*> session) {
 		session->local().tempDirectory());
 }
 
+rpl::producer<DownloadBatch*> RunningBatchValue(
+		not_null<Main::Session*> session) {
+	return Account(session).running.value();
+}
+
 ChannelData *SelectableSearchChannel(const Dialogs::SearchState &state) {
 	if (state.tab != Dialogs::ChatSearchTab::ThisPeer
 		|| state.fromPeer
@@ -349,10 +363,15 @@ ChannelData *SelectableSearchChannel(const Dialogs::SearchState &state) {
 	return (channel && !channel->isMonoforum()) ? channel : nullptr;
 }
 
-SearchPager::SearchPager(not_null<ChannelData*> channel, QString query)
+SearchPager::SearchPager(
+	not_null<ChannelData*> channel,
+	QString query,
+	IdRange range)
 : _channel(channel)
 , _query(std::move(query))
-, _api(&channel->session().mtp()) {
+, _range(range)
+, _api(&channel->session().mtp())
+, _offsetId(RangeStartOffset(range)) {
 }
 
 void SearchPager::start(Handlers handlers) {
@@ -367,6 +386,10 @@ void SearchPager::setHandlers(Handlers handlers) {
 
 bool SearchPager::loading() const {
 	return _loading;
+}
+
+bool SearchPager::bounded() const {
+	return (_range.from != kAllIds.from) || (_range.till != kAllIds.till);
 }
 
 SearchProgress SearchPager::progress() const {
@@ -407,7 +430,9 @@ void SearchPager::pageReceived(const MTPmessages_Messages &result) {
 
 	const auto list = MessagesFrom(result);
 	auto minId = MsgId();
+	auto newestInRange = int64(0);
 	auto received = 0;
+	auto inRange = 0;
 	auto posts = std::vector<MatchedPost>();
 	if (list) {
 		for (const auto &message : *list) {
@@ -419,6 +444,11 @@ void SearchPager::pageReceived(const MTPmessages_Messages &result) {
 			if (!minId || id < minId) {
 				minId = id;
 			}
+			if (!RangeContains(_range, id.bare)) {
+				continue;
+			}
+			++inRange;
+			newestInRange = std::max(newestInRange, int64(id.bare));
 			if (const auto item = owner.message(_channel, id)) {
 				posts.push_back({
 					.msgId = id.bare,
@@ -427,17 +457,29 @@ void SearchPager::pageReceived(const MTPmessages_Messages &result) {
 			}
 		}
 	}
-	_progress.scanned += received;
-	_progress.total = std::max(_progress.total, TotalFrom(result));
+	_scanned += received;
+	_total = std::max(_total, TotalFrom(result));
+	if (bounded()) {
+		_newestId = std::max(_newestId, newestInRange);
+		_progress.scanned += inRange;
+		_progress.total = EstimateRangeTotal(
+			_progress.scanned,
+			_newestId,
+			minId.bare,
+			_range.from);
+	} else {
+		_progress = { .scanned = _scanned, .total = _total };
+	}
 	LOG(("AyuGram bulk: page received: %1 received, %2 scanned, %3 total"
 		).arg(received
-		).arg(_progress.scanned
-		).arg(_progress.total));
+		).arg(_scanned
+		).arg(_total));
 
 	const auto complete = !list
 		|| (result.type() == mtpc_messages_messages)
-		|| SearchPagingDone(received, _progress.scanned, _progress.total)
-		|| (_offsetId && minId >= _offsetId);
+		|| SearchPagingDone(received, _scanned, _total)
+		|| (_offsetId && minId >= _offsetId)
+		|| (minId && minId.bare < _range.from);
 	if (complete) {
 		LOG(("AyuGram bulk: paging done"));
 		_loading = false;
@@ -514,9 +556,9 @@ not_null<DownloadBatch*> DownloadBatch::Start(
 				if (failed) {
 					const auto progress = raw->progress();
 					result->_pageFailed = true;
-					result->_failedPosts += std::max(
-						progress.total - progress.scanned,
-						0);
+					result->_failedPosts += raw->bounded()
+						? 0
+						: std::max(progress.total - progress.scanned, 0);
 				}
 				crl::on_main(result, [=] {
 					result->checkFinished();
@@ -528,6 +570,7 @@ not_null<DownloadBatch*> DownloadBatch::Start(
 		result->queue(post);
 	}
 	result->processNext();
+	account.running = batches.front().get();
 	return result;
 }
 
@@ -755,14 +798,14 @@ void DownloadBatch::pushState() {
 	const auto pagingLeft = (_pager && _pager->loading())
 		? std::max(_pager->progress().total - _pager->progress().scanned, 0)
 		: 0;
+	const auto posts = SearchProgress{
+		.scanned = _processed,
+		.total = int(_queued.size()) + pagingLeft,
+	};
 	_state = State{
-		.added = _videos,
-		.progress = _finished
-			? 1.
-			: ProgressRatio({
-				.scanned = _processed,
-				.total = int(_queued.size()) + pagingLeft,
-			}),
+		.posts = posts.scanned,
+		.postsTotal = std::max(posts.total, posts.scanned),
+		.progress = _finished ? 1. : ProgressRatio(posts),
 	};
 }
 
@@ -784,7 +827,7 @@ SearchSelection::SearchSelection(
 SearchSelection::~SearchSelection() = default;
 
 bool SearchSelection::toggle(not_null<const HistoryItem*> item) {
-	if (item->history()->peer != _channel || _adding) {
+	if (item->history()->peer != _channel) {
 		return false;
 	} else if (_closing) {
 		return true;
@@ -799,13 +842,12 @@ bool SearchSelection::toggle(not_null<const HistoryItem*> item) {
 }
 
 void SearchSelection::selectAll() {
-	if (_adding || _closing) {
+	if (_closing) {
 		return;
 	}
 	_selection.forgetUnticked();
 	for (const auto &item : _shownResults()) {
-		if (item->history()->peer == _channel
-			&& (item->groupId() || VideoOf(item) || PhotoOf(item))) {
+		if (Selectable(item, _channel)) {
 			_selection.addFound({
 				.msgId = item->id.bare,
 				.groupId = item->groupId().value,
@@ -844,35 +886,96 @@ void SearchSelection::selectAll() {
 	_repaint();
 }
 
+bool SearchSelection::canSelectRange() const {
+	return canDeselectRange() && !(_pager && _pager->loading());
+}
+
+bool SearchSelection::canDeselectRange() const {
+	return !_closing;
+}
+
+void SearchSelection::selectRange(
+		not_null<const HistoryItem*> anchor,
+		RangeSide side) {
+	if (anchor->history()->peer != _channel || !canSelectRange()) {
+		return;
+	}
+	const auto range = RangeFrom(anchor->id.bare, side);
+	const auto add = [&](MatchedPost post) {
+		if (RangeContains(range, post.msgId)) {
+			_selection.addFound(post);
+		}
+	};
+	_selection.lift(range);
+	for (const auto &item : _shownResults()) {
+		if (Selectable(item, _channel)) {
+			add({
+				.msgId = item->id.bare,
+				.groupId = item->groupId().value,
+			});
+		}
+	}
+	if (_foundAll) {
+		for (const auto &post : _found) {
+			add(post);
+		}
+	} else {
+		LOG(("AyuGram bulk: range select started: %1..%2"
+			).arg(range.from
+			).arg(range.till));
+		_pager = std::make_unique<SearchPager>(_channel, _query, range);
+		_pager->start({
+			.page = [=](std::vector<MatchedPost> found) {
+				for (const auto &post : found) {
+					_selection.addFound(post);
+				}
+				pushState();
+				_repaint();
+			},
+			.done = [=](bool) {
+				crl::on_main(this, [=] {
+					if (_pager && !_pager->loading()) {
+						_pager = nullptr;
+						pushState();
+					}
+				});
+			},
+		});
+	}
+	pushState();
+	_repaint();
+}
+
+void SearchSelection::deselectRange(
+		not_null<const HistoryItem*> anchor,
+		RangeSide side) {
+	if (anchor->history()->peer != _channel || !canDeselectRange()) {
+		return;
+	}
+	_selection.deselectRange(
+		RangeFrom(anchor->id.bare, side),
+		anchor->groupId().value);
+	pushState();
+	_repaint();
+}
+
 void SearchSelection::startDownload(
 		bool includePhotos,
 		const QString &folder) {
-	if (_adding || _closing) {
+	if (_closing) {
 		return;
 	}
 	auto pager = (_pager && _pager->loading())
 		? std::move(_pager)
 		: nullptr;
 	_pager = nullptr;
-	const auto batch = DownloadBatch::Start(
+	DownloadBatch::Start(
 		_channel,
 		_selection,
 		std::move(pager),
 		includePhotos,
 		folder);
-	_batch = batch;
-	_adding = true;
-	_checks.clear();
-	batch->stateValue(
-	) | rpl::on_next([=](const DownloadBatch::State &state) {
-		_batchState = state;
-		pushState();
-	}, _lifetime);
-	batch->lifetime().add(crl::guard(this, [=] {
-		_batch = nullptr;
-		close();
-	}));
-	_repaint();
+	close();
 }
 
 void SearchSelection::close() {
@@ -881,9 +984,6 @@ void SearchSelection::close() {
 	}
 	_closing = true;
 	_pager = nullptr;
-	if (const auto batch = _batch.get()) {
-		batch->cancel();
-	}
 	_closeRequests.fire({});
 }
 
@@ -898,7 +998,7 @@ void SearchSelection::paintCheck(
 		not_null<const HistoryItem*> item,
 		const style::DialogRow &st,
 		int outerWidth) {
-	if (item->history()->peer != _channel || _adding) {
+	if (item->history()->peer != _channel) {
 		return;
 	}
 	const auto checked = _selection.contains(item->id.bare);
@@ -940,13 +1040,7 @@ void SearchSelection::pushState() {
 	_state = State{
 		.count = _selection.count(),
 		.loading = loading,
-		.adding = _adding,
-		.added = _batchState.added,
-		.progress = _adding
-			? _batchState.progress
-			: loading
-			? ProgressRatio(_pager->progress())
-			: 0.,
+		.progress = loading ? ProgressRatio(_pager->progress()) : 0.,
 	};
 }
 

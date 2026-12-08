@@ -16,6 +16,7 @@ class SessionController;
 
 namespace AyuBulkDownload {
 
+class DownloadBatch;
 class SearchSelection;
 
 // Covers `parent` (the dialogs search controls) while found posts are
@@ -25,5 +26,10 @@ void ShowSelectionBar(
 	not_null<Ui::RpWidget*> parent,
 	not_null<Window::SessionController*> controller,
 	not_null<SearchSelection*> selection);
+
+[[nodiscard]] std::unique_ptr<Ui::RpWidget> CreateBatchBar(
+	not_null<QWidget*> parent,
+	not_null<Window::SessionController*> controller,
+	not_null<DownloadBatch*> batch);
 
 } // namespace AyuBulkDownload

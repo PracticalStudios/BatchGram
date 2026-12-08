@@ -79,6 +79,7 @@ struct TopicJumpCache;
 
 namespace AyuBulkDownload {
 class SearchSelection;
+enum class RangeSide;
 } // namespace AyuBulkDownload
 
 namespace Dialogs {
@@ -836,6 +837,13 @@ private:
 
 	// AyuGram: selection of found channel posts, to download their videos.
 	void ayuFillSearchResultMenu(FullMsgId itemId);
+	not_null<AyuBulkDownload::SearchSelection*> ayuStartSearchSelection(
+		not_null<ChannelData*> channel,
+		HistoryItem *ticked = nullptr);
+	void ayuSelectRange(
+		not_null<ChannelData*> channel,
+		FullMsgId itemId,
+		AyuBulkDownload::RangeSide side);
 	std::unique_ptr<AyuBulkDownload::SearchSelection> _ayuSearchSelection;
 	rpl::event_stream<not_null<AyuBulkDownload::SearchSelection*>>
 		_ayuSearchSelectionChanges;

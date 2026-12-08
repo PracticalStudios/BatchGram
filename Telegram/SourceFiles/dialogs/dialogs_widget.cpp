@@ -110,6 +110,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/features/bulk_download/bulk_download.h"
 #include "ayu/ui/components/search_selection_bar.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "base/platform/base_platform_haptic.h"
@@ -871,6 +872,7 @@ Widget::Widget(
 
 		setupMoreChatsBar();
 		setupDownloadBar();
+		ayuSetupBatchBar();
 	}
 	setupSwipeBack();
 
@@ -1688,6 +1690,29 @@ void Widget::setupDownloadBar() {
 	}, lifetime());
 }
 
+void Widget::ayuSetupBatchBar() {
+	AyuBulkDownload::RunningBatchValue(
+		&session()
+	) | rpl::on_next([=](AyuBulkDownload::DownloadBatch *batch) {
+		const auto had = (_ayuBatchBar != nullptr);
+		_ayuBatchBar = batch
+			? AyuBulkDownload::CreateBatchBar(this, controller(), batch)
+			: nullptr;
+		if (_ayuBatchBar) {
+			// WHY: like the frozen account bar, it stays under the search
+			// suggestions and is hidden while the column animates.
+			_ayuBatchBar->setVisible(!_showAnimation
+				&& _widthAnimationCache.isNull());
+			if (_suggestions) {
+				_ayuBatchBar->stackUnder(_suggestions.get());
+			}
+		}
+		if (had || _ayuBatchBar) {
+			updateControlsGeometry();
+		}
+	}, lifetime());
+}
+
 void Widget::updateScrollUpVisibility() {
 	if (_scrollToAnimation.animating()) {
 		return;
@@ -2020,6 +2045,9 @@ void Widget::updateControlsVisibility(bool fast) {
 	}
 	if (_frozenAccountBar) {
 		_frozenAccountBar->show();
+	}
+	if (_ayuBatchBar) {
+		_ayuBatchBar->show();
 	}
 	if (_chatFilters) {
 		_chatFilters->setVisible(!_openedForum);
@@ -2886,6 +2914,9 @@ void Widget::startWidthAnimation() {
 	if (_frozenAccountBar) {
 		_frozenAccountBar->hide();
 	}
+	if (_ayuBatchBar) {
+		_ayuBatchBar->hide();
+	}
 	if (_chatFilters) {
 		_chatFilters->hide();
 	}
@@ -2898,6 +2929,9 @@ void Widget::stopWidthAnimation() {
 		_scroll->setVisible(!_suggestions);
 		if (_frozenAccountBar) {
 			_frozenAccountBar->setVisible(!_suggestions);
+		}
+		if (_ayuBatchBar) {
+			_ayuBatchBar->setVisible(!_suggestions);
 		}
 		if (_chatFilters) {
 			_chatFilters->setVisible(!_suggestions && !_openedForum);
@@ -3035,6 +3069,9 @@ void Widget::startSlideAnimation(
 	}
 	if (_frozenAccountBar) {
 		_frozenAccountBar->hide();
+	}
+	if (_ayuBatchBar) {
+		_ayuBatchBar->hide();
 	}
 	if (_chatFilters) {
 		_chatFilters->hide();
@@ -4789,9 +4826,17 @@ void Widget::updateControlsGeometry() {
 	if (_frozenAccountBar) {
 		_frozenAccountBar->resize(barw, _frozenAccountBar->height());
 	}
+	if (_ayuBatchBar) {
+		_ayuBatchBar->resize(barw, _ayuBatchBar->height());
+	}
 	_updateScrollGeometryCached = [=] {
-		const auto frozenBarTop = expandedStoriesTop
+		const auto ayuBatchBarTop = expandedStoriesTop
 			+ ((!_stories || _stories->isHidden()) ? 0 : _aboveScrollAdded);
+		if (_ayuBatchBar) {
+			_ayuBatchBar->move(0, ayuBatchBarTop);
+		}
+		const auto frozenBarTop = ayuBatchBarTop
+			+ (_ayuBatchBar ? _ayuBatchBar->height() : 0);
 		if (_frozenAccountBar) {
 			_frozenAccountBar->move(0, frozenBarTop);
 		}

@@ -6547,37 +6547,88 @@ auto InnerWidget::ayuSearchSelectionChanges() const
 void InnerWidget::ayuFillSearchResultMenu(FullMsgId itemId) {
 	const auto channel = AyuBulkDownload::SelectableSearchChannel(
 		_searchState);
-	if (_ayuSearchSelection || !channel || itemId.peer != channel->id) {
+	if (!channel || itemId.peer != channel->id) {
 		return;
 	}
-	_menu->addAction(tr::lng_context_select_msg(tr::now), [=] {
-		const auto item = session().data().message(itemId);
-		if (!item || _ayuSearchSelection) {
-			return;
-		}
-		auto selection = std::make_unique<AyuBulkDownload::SearchSelection>(
-			channel,
-			_searchState.query.trimmed(),
-			[=] {
-				return ranges::views::all(
-					_searchResults
-				) | ranges::views::transform([](const auto &row) {
-					return row->item();
-				}) | ranges::to_vector;
-			},
-			[=] { update(); });
-		const auto raw = selection.get();
-		raw->closeRequests(
-		) | rpl::on_next([=] {
-			base::call_delayed(st::infoTopBarDuration, raw, [=] {
-				_ayuSearchSelection = nullptr;
-				update();
-			});
-		}, raw->lifetime());
-		raw->toggle(item);
-		_ayuSearchSelection = std::move(selection);
-		_ayuSearchSelectionChanges.fire(raw);
-	});
+	using Side = AyuBulkDownload::RangeSide;
+	const auto selection = _ayuSearchSelection.get();
+	if (!selection) {
+		_menu->addAction(tr::lng_context_select_msg(tr::now), [=] {
+			const auto item = session().data().message(itemId);
+			if (item && !_ayuSearchSelection) {
+				ayuStartSearchSelection(channel, item);
+			}
+		});
+	}
+	if (!selection || selection->canSelectRange()) {
+		_menu->addAction(tr::ayu_DownloadSelectNewer(tr::now), [=] {
+			ayuSelectRange(channel, itemId, Side::Newer);
+		});
+		_menu->addAction(tr::ayu_DownloadSelectOlder(tr::now), [=] {
+			ayuSelectRange(channel, itemId, Side::Older);
+		});
+	}
+	if (selection && selection->canDeselectRange()) {
+		const auto deselect = [=](Side side) {
+			return [=] {
+				const auto item = session().data().message(itemId);
+				if (item && _ayuSearchSelection) {
+					_ayuSearchSelection->deselectRange(item, side);
+				}
+			};
+		};
+		_menu->addAction(
+			tr::ayu_DownloadDeselectNewer(tr::now),
+			deselect(Side::Newer));
+		_menu->addAction(
+			tr::ayu_DownloadDeselectOlder(tr::now),
+			deselect(Side::Older));
+	}
+}
+
+auto InnerWidget::ayuStartSearchSelection(
+		not_null<ChannelData*> channel,
+		HistoryItem *ticked)
+-> not_null<AyuBulkDownload::SearchSelection*> {
+	auto selection = std::make_unique<AyuBulkDownload::SearchSelection>(
+		channel,
+		_searchState.query.trimmed(),
+		[=] {
+			return ranges::views::all(
+				_searchResults
+			) | ranges::views::transform([](const auto &row) {
+				return row->item();
+			}) | ranges::to_vector;
+		},
+		[=] { update(); });
+	const auto raw = selection.get();
+	raw->closeRequests(
+	) | rpl::on_next([=] {
+		base::call_delayed(st::infoTopBarDuration, raw, [=] {
+			_ayuSearchSelection = nullptr;
+			update();
+		});
+	}, raw->lifetime());
+	if (ticked) {
+		raw->toggle(ticked);
+	}
+	_ayuSearchSelection = std::move(selection);
+	_ayuSearchSelectionChanges.fire(raw);
+	return raw;
+}
+
+void InnerWidget::ayuSelectRange(
+		not_null<ChannelData*> channel,
+		FullMsgId itemId,
+		AyuBulkDownload::RangeSide side) {
+	const auto item = session().data().message(itemId);
+	if (!item) {
+		return;
+	}
+	const auto selection = _ayuSearchSelection
+		? _ayuSearchSelection.get()
+		: ayuStartSearchSelection(channel).get();
+	selection->selectRange(item, side);
 }
 
 void InnerWidget::setSwipeContextData(
